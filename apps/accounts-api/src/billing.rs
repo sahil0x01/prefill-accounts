@@ -138,6 +138,8 @@ fn unavailable() -> ApiError {
 pub struct PlanInfo {
     id: String,
     name: String,
+    /// True for the paid plan, whatever price it shows (a price may not be set yet).
+    paid: bool,
     storage_limit_bytes: i64,
     price_monthly_cents: i32,
     price_yearly_cents: i32,
@@ -178,7 +180,7 @@ pub async fn info(State(state): State<AppState>, headers: HeaderMap) -> Result<J
     .await
     .map_err(auth::db_error)?
     .into_iter()
-    .map(|(id, name, storage_limit_bytes, price_monthly_cents, price_yearly_cents)| PlanInfo { id, name, storage_limit_bytes, price_monthly_cents, price_yearly_cents })
+    .map(|(id, name, storage_limit_bytes, price_monthly_cents, price_yearly_cents)| PlanInfo { paid: id != "free", id, name, storage_limit_bytes, price_monthly_cents, price_yearly_cents })
     .collect();
     let row = sqlx::query_as::<_, (Option<String>, Option<String>, Option<chrono::DateTime<chrono::Utc>>, bool, Option<String>, Option<String>)>(
         "SELECT plan_interval, billing_status, plan_renews_at, plan_cancels, billing_customer_id, billing_subscription_id FROM users WHERE id = $1",
