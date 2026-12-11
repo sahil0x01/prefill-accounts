@@ -1,0 +1,7 @@
+[workspace]
+resolver = "2"
+members = ["apps/accounts-api", "crates/prefill-account"]
+
+[workspace.package]
+edition = "2021"
+license = "MIT"
