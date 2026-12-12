@@ -162,6 +162,9 @@ pub struct Current {
     /// before a downgrade.
     storage_used_bytes: i64,
     storage_limit_bytes: i64,
+    /// RFC 3339. Set when the plan has ended with more stored than the free plan holds: the day
+    /// the files are deleted.
+    files_deletion_at: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -189,6 +192,14 @@ pub async fn info(State(state): State<AppState>, headers: HeaderMap) -> Result<J
     .fetch_one(&state.db)
     .await
     .map_err(auth::db_error)?;
+    let (over_since, notices, noticed_at, deleted_at) = sqlx::query_as::<_, (Option<chrono::DateTime<chrono::Utc>>, i16, Option<chrono::DateTime<chrono::Utc>>, Option<chrono::DateTime<chrono::Utc>>)>(
+        "SELECT over_since, over_notices, over_noticed_at, files_deleted_at FROM users WHERE id = $1",
+    )
+    .bind(user.id)
+    .fetch_one(&state.db)
+    .await
+    .map_err(auth::db_error)?;
+    let files_deletion_at = over_since.filter(|_| deleted_at.is_none()).map(|since| crate::lapse::deletion_date(since, notices, noticed_at).to_rfc3339());
     Ok(Json(BillingInfo {
         enabled: state.billing.is_some(),
         plans,
@@ -202,6 +213,7 @@ pub async fn info(State(state): State<AppState>, headers: HeaderMap) -> Result<J
             subscribed: row.5.is_some() && state.billing.is_some(),
             storage_used_bytes: user.storage_used_bytes,
             storage_limit_bytes: user.storage_limit_bytes,
+            files_deletion_at,
         },
     }))
 }
@@ -290,21 +302,6 @@ async fn live_subscription(state: &AppState, user: Uuid) -> Result<String, ApiEr
         .ok_or(ApiError(StatusCode::CONFLICT, "no_subscription"))
 }
 
-/// Whether what this user stores across every app fits in a plan. A plan or a user that isn't
-/// there is a server fault, not the caller's.
-async fn fits(state: &AppState, user: Uuid, plan: &str) -> Result<bool, ApiError> {
-    let (used, limit): (i64, i64) = sqlx::query_as(
-        "SELECT COALESCE((SELECT sum(bytes) FROM storage_usage WHERE user_id = u.id), 0)::BIGINT, p.storage_limit_bytes
-         FROM users u, plans p WHERE u.id = $1 AND p.id = $2",
-    )
-    .bind(user)
-    .bind(plan)
-    .fetch_one(&state.db)
-    .await
-    .map_err(auth::db_error)?;
-    Ok(used <= limit)
-}
-
 #[derive(Deserialize)]
 pub struct ChangeRequest {
     interval: String,
@@ -327,8 +324,8 @@ pub async fn change(State(state): State<AppState>, headers: HeaderMap, Json(req)
     Ok(Json(Done { ok: true }))
 }
 
-/// End the subscription at the end of the paid period, but only when the free plan can hold what
-/// the user stores. Otherwise the app asks them to export or delete first.
+/// End the subscription at the end of the paid period. Always allowed, however much they store:
+/// what happens to the files after that is `lapse`'s business.
 pub async fn cancel(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Done>, ApiError> {
     let billing = state.billing.as_ref().ok_or_else(unavailable)?;
     let user = auth::session_user(&state, &headers).await?;
@@ -336,9 +333,6 @@ pub async fn cancel(State(state): State<AppState>, headers: HeaderMap) -> Result
         return Err(ApiError::RATE_LIMITED);
     }
     let sub = live_subscription(&state, user.id).await?;
-    if !fits(&state, user.id, "free").await? {
-        return Err(ApiError(StatusCode::CONFLICT, "over_plan_limit"));
-    }
     billing.patch(&format!("/subscriptions/{sub}"), &json!({ "cancel_at_period_end": true })).await?;
     tracing::info!(user = %user.id, "cancel at period end requested");
     Ok(Json(Done { ok: true }))
@@ -553,6 +547,14 @@ pub(crate) async fn apply_subscription(db: &sqlx::PgPool, billing: &Billing, del
     .execute(&mut *tx)
     .await
     .map_err(auth::db_error)?;
+    if paid {
+        // Paying again stops the countdown to deleting files.
+        sqlx::query("UPDATE users SET over_since = NULL, over_notices = 0, over_noticed_at = NULL, files_deleted_at = NULL WHERE id = $1")
+            .bind(user)
+            .execute(&mut *tx)
+            .await
+            .map_err(auth::db_error)?;
+    }
     tx.commit().await.map_err(auth::db_error)?;
     tracing::info!(%user, plan, status, "subscription event applied");
     Ok(())

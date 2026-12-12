@@ -7,6 +7,7 @@ mod account;
 mod auth;
 mod billing;
 mod internal;
+mod lapse;
 mod observe;
 mod mail;
 mod recovery;
@@ -308,6 +309,19 @@ async fn run() -> anyhow::Result<()> {
                     Ok(0) => {}
                     Ok(n) => tracing::info!(deleted = n, "removed unverified accounts older than 7 days"),
                     Err(e) => tracing::error!(error = %e, "unverified account cleanup failed"),
+                }
+            }
+        });
+    }
+    // Only where there are plans to end and a way to warn people first.
+    if state.billing.is_some() && require_verification {
+        let state = state.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(60 * 60));
+            loop {
+                tick.tick().await;
+                if let Err(e) = lapse::sweep(&state, chrono::Utc::now()).await {
+                    tracing::error!(error = %e, "handling ended plans failed");
                 }
             }
         });

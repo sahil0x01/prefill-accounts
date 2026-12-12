@@ -2,11 +2,14 @@
 //! shared storage limits and billing webhooks. They run when `TEST_DATABASE_URL` is set and are
 //! skipped otherwise. Each test gets a schema of its own.
 
+use std::sync::{Arc, Mutex};
+
+use chrono::{Duration, Utc};
 use serde_json::json;
 use sqlx::{postgres::{PgConnectOptions, PgPoolOptions}, PgPool};
 use uuid::Uuid;
 
-use crate::{billing, internal};
+use crate::{billing, internal, lapse};
 
 async fn db() -> Option<PgPool> {
     let url = std::env::var("TEST_DATABASE_URL").ok().filter(|v| !v.is_empty())?;
@@ -44,6 +47,24 @@ async fn user(db: &PgPool, verified: bool) -> Uuid {
     .await
     .unwrap();
     id
+}
+
+fn state(db: PgPool, apps: &str) -> crate::AppState {
+    crate::AppState {
+        db,
+        limits: Arc::new(crate::Limits::new()),
+        trust_proxy: false,
+        cookie_secure: false,
+        cookie_domain: "".into(),
+        secret: b"x".repeat(32).into(),
+        dummy_auth: Arc::new(crate::auth::make_dummy_auth()),
+        require_verification: true,
+        mail: Arc::new(crate::mail::Mailer::Log),
+        apps: internal::parse_apps(apps).unwrap().into(),
+        internal_token: "s".repeat(32).into(),
+        http: reqwest::Client::new(),
+        billing: None,
+    }
 }
 
 const MB: i64 = 1024 * 1024;
@@ -275,24 +296,9 @@ async fn recount_fixes_old_drift_and_leaves_fresh_counts_alone() {
 /// reserving with retries, refusing over the limit, and the internal token.
 #[tokio::test]
 async fn products_through_the_library() {
-    use std::sync::Arc;
     let db = db_or_skip!();
     let token_secret = "s".repeat(32);
-    let state = crate::AppState {
-        db: db.clone(),
-        limits: Arc::new(crate::Limits::new()),
-        trust_proxy: false,
-        cookie_secure: false,
-        cookie_domain: "".into(),
-        secret: b"x".repeat(32).into(),
-        dummy_auth: Arc::new(crate::auth::make_dummy_auth()),
-        require_verification: true,
-        mail: Arc::new(crate::mail::Mailer::Log),
-        apps: internal::parse_apps("notes=http://notes.test").unwrap().into(),
-        internal_token: token_secret.clone().into(),
-        http: reqwest::Client::new(),
-        billing: None,
-    };
+    let state = state(db.clone(), "notes=http://notes.test");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -331,4 +337,108 @@ async fn products_through_the_library() {
     assert_eq!(stranger.reserve(u, 1, Uuid::new_v4()).await.unwrap_err(), prefill_account::Error::Unavailable);
     h.insert(axum::http::header::COOKIE, "prefill_session=tok-abc".parse().unwrap());
     assert_eq!(stranger.session(&h).await.unwrap_err(), prefill_account::Error::Unavailable);
+}
+
+/// A stand-in product that notes whose files it was asked to delete.
+async fn product() -> (String, Arc<Mutex<Vec<String>>>) {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = asked.clone();
+    let router = axum::Router::new().route(
+        "/internal/purge-files",
+        axum::routing::post(move |axum::Json(body): axum::Json<serde_json::Value>| async move {
+            seen.lock().unwrap().push(body["user_id"].as_str().unwrap().to_owned());
+            axum::Json(json!({ "deleted": 3 }))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    (format!("notes=http://notes.test|http://{addr}"), asked)
+}
+
+/// Someone who paid, stored 300 MB and then lost the plan.
+async fn lapsed(db: &PgPool) -> Uuid {
+    let b = billing::Billing::for_tests();
+    let u = user(db, true).await;
+    billing::apply_subscription(db, &b, &format!("a{u}"), "subscription.active", &sub("sub_1", u, "active", "prod_month"), 1000).await.unwrap();
+    internal::adjust_usage(db, u, "notes", 300 * MB, Uuid::new_v4()).await.unwrap();
+    // each test has one of these, so the shared customer id is free
+    billing::apply_subscription(db, &b, &format!("r{u}"), "subscription.revoked", &sub("sub_1", u, "canceled", "prod_month"), 2000).await.unwrap();
+    u
+}
+
+async fn clock(db: &PgPool, u: Uuid) -> (bool, i16, bool) {
+    sqlx::query_as("SELECT over_since IS NOT NULL, over_notices, files_deleted_at IS NOT NULL FROM users WHERE id = $1").bind(u).fetch_one(db).await.unwrap()
+}
+
+#[tokio::test]
+async fn files_go_only_after_the_warnings_and_sixty_days() {
+    let db = db_or_skip!();
+    let (apps, asked) = product().await;
+    let state = state(db.clone(), &apps);
+    let u = lapsed(&db).await;
+    let start = Utc::now();
+    for (day, notices) in [(0, 1), (1, 1), (30, 2), (53, 3), (59, 3)] {
+        lapse::sweep(&state, start + Duration::days(day)).await.unwrap();
+        assert_eq!(clock(&db, u).await, (true, notices, false), "day {day}");
+    }
+    assert!(asked.lock().unwrap().is_empty());
+    lapse::sweep(&state, start + Duration::days(60)).await.unwrap();
+    assert_eq!(clock(&db, u).await, (true, 3, true));
+    // and only once
+    lapse::sweep(&state, start + Duration::days(61)).await.unwrap();
+    assert_eq!(*asked.lock().unwrap(), vec![u.to_string()]);
+}
+
+#[tokio::test]
+async fn a_job_that_was_away_still_warns_a_week_ahead() {
+    let db = db_or_skip!();
+    let (apps, asked) = product().await;
+    let state = state(db.clone(), &apps);
+    let u = lapsed(&db).await;
+    let start = Utc::now();
+    lapse::sweep(&state, start).await.unwrap();
+    lapse::sweep(&state, start + Duration::days(90)).await.unwrap();
+    lapse::sweep(&state, start + Duration::days(96)).await.unwrap();
+    assert!(asked.lock().unwrap().is_empty());
+    lapse::sweep(&state, start + Duration::days(97)).await.unwrap();
+    assert_eq!(asked.lock().unwrap().len(), 1);
+    assert!(clock(&db, u).await.2);
+}
+
+#[tokio::test]
+async fn making_room_or_paying_again_stops_the_clock() {
+    let db = db_or_skip!();
+    let (apps, asked) = product().await;
+    let state = state(db.clone(), &apps);
+    let u = lapsed(&db).await;
+    let start = Utc::now();
+    lapse::sweep(&state, start).await.unwrap();
+    internal::adjust_usage(&db, u, "notes", -250 * MB, Uuid::new_v4()).await.unwrap();
+    lapse::sweep(&state, start + Duration::days(61)).await.unwrap();
+    assert_eq!(clock(&db, u).await, (false, 0, false));
+
+    // over again (a recount), then they subscribe: cleared at once, without waiting for the job
+    internal::apply_recount(&db, "journal", &[(u, 300 * MB)]).await.unwrap();
+    lapse::sweep(&state, start + Duration::days(62)).await.unwrap();
+    assert!(clock(&db, u).await.0);
+    billing::apply_subscription(&db, &billing::Billing::for_tests(), "again", "subscription.active", &sub("sub_2", u, "active", "prod_month"), 3000).await.unwrap();
+    assert_eq!(clock(&db, u).await, (false, 0, false));
+    lapse::sweep(&state, start + Duration::days(200)).await.unwrap();
+    assert!(asked.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_product_that_fails_is_asked_again() {
+    let db = db_or_skip!();
+    let state_down = state(db.clone(), "notes=http://notes.test|http://127.0.0.1:9");
+    let u = lapsed(&db).await;
+    let start = Utc::now();
+    for day in [0, 53, 60] {
+        lapse::sweep(&state_down, start + Duration::days(day)).await.unwrap();
+    }
+    assert_eq!(clock(&db, u).await, (true, 3, false));
+    let (apps, asked) = product().await;
+    lapse::sweep(&state(db.clone(), &apps), start + Duration::days(61)).await.unwrap();
+    assert_eq!(asked.lock().unwrap().len(), 1);
 }

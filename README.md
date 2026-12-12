@@ -78,7 +78,7 @@ What a product must do:
 | POST | `/api/billing/checkout` `{interval: "month" or "year"}` | Polar checkout URL |
 | POST | `/api/billing/portal` | Polar customer portal URL (card, invoices) |
 | POST | `/api/billing/change` `{interval}` | Switch monthly and yearly |
-| POST | `/api/billing/cancel`, `/api/billing/resume` | Cancel at the end of the period (only when the free plan can hold what they store), or take that back |
+| POST | `/api/billing/cancel`, `/api/billing/resume` | Cancel at the end of the period (always allowed), or take that back |
 | POST | `/api/billing/webhook` | Polar's webhook |
 
 Errors are `{"ok": false, "error": "<code>"}` with the HTTP status.
@@ -106,7 +106,7 @@ Every webhook is checked before anything changes:
 
 Paid while `active`, `trialing` or `past_due` (Polar retries the card meanwhile); free once `canceled`, `unpaid`, `incomplete_expired` or revoked. A cancel at the end of the period stays paid until then. A product id that isn't ours changes nothing and is logged as an error. Refunds are logged; access follows the subscription status that Polar reports.
 
-If a plan drops while someone stores more than the free plan holds, nothing is deleted: new writes are refused and deletes always work.
+If a plan drops while someone stores more than the free plan holds, new writes are refused and reads and deletes work for 60 days. They are emailed when it starts, at day 30 and a week before the end; then every app is asked to delete their attached files (`POST {app}/internal/purge-files`, answering `{"deleted": n}`). Records stay. Nothing is deleted until the last warning has been sent for a week, and paying again or getting under the limit stops the clock. This runs hourly, only when billing and email verification are on (`lapse.rs`).
 
 ## Running it
 

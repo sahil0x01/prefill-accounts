@@ -1,4 +1,4 @@
-//! Outgoing email. Used for one thing today: verifying an address.
+//! Outgoing email: verifying an address, security notices, and warnings after a plan ends.
 //!
 //! Hosted production sends over SMTP (Resend, SES, anything with an SMTP URL).
 //! Self-hosters without a mail server can either turn verification off or log
@@ -105,6 +105,35 @@ pub fn security_notice_email(what: &str) -> (&'static str, String) {
             "{what}.\n\n\
              If that was you, there's nothing to do. If it wasn't, someone may have your password \
              or recovery key: log in and change your password and make a new recovery key now.\n"
+        ),
+    )
+}
+
+fn links(apps: &[&str]) -> String {
+    apps.iter().map(|a| format!("  {a}\n")).collect()
+}
+
+pub fn files_warning_email(date: &str, apps: &[&str]) -> (&'static str, String) {
+    (
+        "Your prefill files will be deleted",
+        format!(
+            "Your paid prefill plan has ended and you store more than the free plan's 100 MB. \
+             On {date} the files you attached in prefill will be deleted for good. The text of your \
+             notes, journal pages and tasks stays.\n\n\
+             To keep your files, subscribe again, or download them and delete enough to fit 100 MB:\n\n{}",
+            links(apps)
+        ),
+    )
+}
+
+pub fn files_deleted_email(apps: &[&str]) -> (&'static str, String) {
+    (
+        "Your prefill files have been deleted",
+        format!(
+            "Your paid prefill plan ended more than 60 days ago and you stored more than the free plan \
+             holds, so the files you attached have been deleted, as we wrote before. The text of your \
+             notes, journal pages and tasks is still there:\n\n{}",
+            links(apps)
         ),
     )
 }

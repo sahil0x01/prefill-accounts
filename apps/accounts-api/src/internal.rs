@@ -9,6 +9,8 @@
 //!   `PUT /internal/usage`, which fixes any drift left by a crash between reserving and writing.
 //! - When an account is deleted, every product is asked to delete that user's data first,
 //!   with `POST {product}/internal/purge`.
+//! - When a paid plan ended long ago and they still store more than the free plan holds, every
+//!   product is asked to delete that user's files, with `POST {product}/internal/purge-files`.
 //!
 //! Both directions carry `Authorization: Bearer INTERNAL_TOKEN`. The routes are also kept off
 //! the public internet by the proxy, which only forwards `/api/…`.
@@ -147,6 +149,33 @@ pub async fn purge_everywhere(state: &AppState, user: Uuid) -> Result<(), ApiErr
         }
     }
     Ok(())
+}
+
+/// Ask every product to delete this user's files, keeping their records. Returns how many went.
+/// Stops at the first failure; what was already deleted stays deleted, so trying again finishes it.
+pub async fn purge_files(state: &AppState, user: Uuid) -> anyhow::Result<u64> {
+    #[derive(Deserialize)]
+    struct Purged {
+        deleted: u64,
+    }
+    let mut total = 0;
+    for app in state.apps.iter() {
+        let Some(base) = &app.internal else { continue };
+        let purged: Purged = state
+            .http
+            .post(format!("{base}/internal/purge-files"))
+            .bearer_auth(state.internal_token.as_ref())
+            .json(&serde_json::json!({ "user_id": user }))
+            // Thousands of files are deleted one by one, far longer than the usual timeout.
+            .timeout(std::time::Duration::from_secs(10 * 60))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        total += purged.deleted;
+    }
+    Ok(total)
 }
 
 // ── usage ───────────────────────────────────────────────────────────────
