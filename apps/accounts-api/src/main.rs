@@ -230,7 +230,7 @@ async fn run() -> anyhow::Result<()> {
         "AUTH_SECRET must be set to at least 32 random characters (e.g. `openssl rand -base64 32`)"
     );
     let bind: SocketAddr = std::env::var("BIND_ADDR")
-        .unwrap_or_else(|_| "127.0.0.1:8080".into())
+        .unwrap_or_else(|_| "127.0.0.1:8090".into())
         .parse()?;
     let trust_proxy = env_flag("TRUST_PROXY", false);
     // Secure cookies are the default; turn off only for plain-http local dev.

@@ -175,6 +175,39 @@ async fn webhook_lifecycle_duplicates_and_order() {
     assert_eq!(n, 10);
 }
 
+/// Cancelling from the portal keeps the plan until the paid period ends, taking the cancel back
+/// keeps it for good, and only the end of the period (Polar revokes) drops to free.
+#[tokio::test]
+async fn a_cancelled_subscription_stays_paid_until_its_period_ends() {
+    let db = db_or_skip!();
+    let b = billing::Billing::for_tests();
+    let u = user(&db, true).await;
+    let cancels = |db: PgPool| async move {
+        sqlx::query_scalar::<_, bool>("SELECT plan_cancels FROM users WHERE id = $1").bind(u).fetch_one(&db).await.unwrap()
+    };
+    billing::apply_subscription(&db, &b, "c1", "subscription.active", &sub("sub_1", u, "active", "prod_month"), 1000).await.unwrap();
+    assert!(!cancels(db.clone()).await);
+    // cancel at the end of the period: Polar keeps the status active and sets the flag
+    let mut ending = sub("sub_1", u, "active", "prod_month");
+    ending["cancel_at_period_end"] = json!(true);
+    billing::apply_subscription(&db, &b, "c2", "subscription.canceled", &ending, 2000).await.unwrap();
+    assert_eq!(plan(&db, u).await.0, "prefill", "still paid until the period ends");
+    assert!(cancels(db.clone()).await);
+    // taken back
+    billing::apply_subscription(&db, &b, "c3", "subscription.uncanceled", &sub("sub_1", u, "active", "prod_month"), 3000).await.unwrap();
+    assert_eq!(plan(&db, u).await.0, "prefill");
+    assert!(!cancels(db.clone()).await);
+    // cancelled again, and the period ends
+    billing::apply_subscription(&db, &b, "c4", "subscription.canceled", &ending, 4000).await.unwrap();
+    billing::apply_subscription(&db, &b, "c5", "subscription.revoked", &sub("sub_1", u, "canceled", "prod_month"), 5000).await.unwrap();
+    assert_eq!(plan(&db, u).await, ("free".into(), None, None));
+    assert!(!cancels(db.clone()).await);
+    // the cancel delivered again late changes nothing
+    billing::apply_subscription(&db, &b, "c4", "subscription.canceled", &ending, 4000).await.unwrap();
+    billing::apply_subscription(&db, &b, "c6", "subscription.canceled", &ending, 4500).await.unwrap();
+    assert_eq!(plan(&db, u).await.0, "free");
+}
+
 #[tokio::test]
 async fn the_same_delivery_at_once_applies_once() {
     let db = db_or_skip!();

@@ -11,7 +11,7 @@
 //!   accounts service calls before it deletes an account.
 //!
 //! Configuration, from the environment ([`Accounts::from_env`]):
-//! `ACCOUNTS_URL` (e.g. `http://accounts-api:8080`), `INTERNAL_TOKEN` (the same secret the
+//! `ACCOUNTS_URL` (e.g. `http://accounts-api:8090`), `INTERNAL_TOKEN` (the same secret the
 //! accounts service has, at least 32 characters) and `APP_ID` (e.g. `journal`).
 //!
 //! ```ignore

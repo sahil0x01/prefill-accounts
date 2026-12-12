@@ -13,5 +13,7 @@ RUN apt-get update \
  && useradd --system --uid 10001 app
 COPY --from=build /src/target/release/accounts-api /usr/local/bin/accounts-api
 USER app
-EXPOSE 8080
+# Every product reaches it at http://accounts-api:8090 on the shared network.
+ENV BIND_ADDR=0.0.0.0:8090
+EXPOSE 8090
 CMD ["accounts-api"]
