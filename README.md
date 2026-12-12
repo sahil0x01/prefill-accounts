@@ -95,7 +95,7 @@ Each product serves `POST /internal/purge` with `{user_id}`.
 
 ## Billing
 
-Polar is the merchant of record: its checkout takes the payment and its portal handles the card, so no card detail reaches prefill. There is one paid plan (`prefill`), billed monthly or yearly through two Polar products (`POLAR_PRODUCT_MONTHLY`, `POLAR_PRODUCT_YEARLY`). A trial, if any, is set on those products in Polar. The prices shown in the apps come from the `plans` table; the paid plan's price and storage aren't decided yet (100 GB and 0 for now) until a migration sets them.
+Polar is the merchant of record: its checkout takes the payment and its portal handles the card, so no card detail reaches prefill. There is one paid plan (`prefill`), billed monthly or yearly through two Polar products (`POLAR_PRODUCT_MONTHLY`, `POLAR_PRODUCT_YEARLY`). A trial, if any, is set on those products in Polar. The prices shown in the apps come from the `plans` table; the paid plan is 100 GB for $5 a month or $50 a year, so set the two Polar products to the same amounts.
 
 Every webhook is checked before anything changes:
 
