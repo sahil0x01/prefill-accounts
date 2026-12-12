@@ -131,4 +131,10 @@ The database tests need a role that can create schemas; each test makes its own.
 APPS=notes=https://notes.prefill.here|http://notes-api:8080,journal=https://journal.prefill.here|http://journal-api:8080,tasks=https://tasks.prefill.here|http://tasks-api:8080
 ```
 
+On the prefill VPS it runs from `deploy/compose.prod.yml`, with its settings in `.env` at the repository root:
+
+```bash
+docker compose --env-file .env -f deploy/compose.prod.yml up -d --build
+```
+
 Each product's Caddy sends `/api/auth/*`, `/api/account`, `/api/account/*`, `/api/billing` and `/api/billing/*` to it; nothing else of it is public. Polar's webhook can point at any product origin, e.g. `https://notes.prefill.here/api/billing/webhook`.

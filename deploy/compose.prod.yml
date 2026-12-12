@@ -1,0 +1,33 @@
+# The shared prefill account service on the prefill VPS. It joins the code stack's network
+# (prefill-code-prod_default), where the shared Caddy and the one shared Postgres (`postgres`) are.
+# Its tables live in schema prefill_accounts.
+#
+# Usage, from /opt/prefill-accounts (.env is described in the README, mode 600):
+#   docker compose --env-file .env -f deploy/compose.prod.yml up -d --build
+name: prefill-accounts-prod
+
+services:
+  accounts-api:
+    build:
+      context: ..
+      dockerfile: apps/accounts-api/Dockerfile
+    image: prefill-accounts-api:local
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    env_file: ../.env
+    networks:
+      shared:
+        aliases: [accounts-api]
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+networks:
+  shared:
+    external: true
+    name: ${SHARED_NETWORK:-prefill-code-prod_default}
